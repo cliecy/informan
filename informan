@@ -144,13 +144,13 @@ if ($info_error) {
     }
     die $info_error;
 }
-my $node;
+my ($title, $node);
 if ($text[0] =~ m/\AFile:\s+([^\s,]+),\s+Node:\s+($qstr_re{','}),\s+(?:Next|Prev(?:ious)?|Up):/) {
     my $file = $1;
     $node = $2;
     $file =~ s/[.]info\z//;
     $node =~ s/\c?//g;
-    $node = "($file)$node";
+    $title = "($file)$node";
 }
 my $ul_chars = '*=-.';
 my $ul_re = join('|', map { "[$_]+" } split(//, $ul_chars));
@@ -177,9 +177,37 @@ if (@ARGV >= 1 and $ARGV[0] =~ m/\A(-h|--help|--version)\Z/) {
     $pager = undef;
 }
 
+sub get_index_line
+{
+    my ($name) = @_;
+    return if not defined $name or @ARGV != 2;
+    my ($manual, $entry) = @ARGV;
+    return if $manual =~ /^-/ or $entry =~ /^-|[\r\n]/ or $entry eq $name;
+
+    # A node dump omits the starting position. Ask GNU Info for the
+    # virtual index and match both the entry and the selected node.
+    local $ENV{PATH} = $PATH;
+    # A failed optional lookup should not obscure the original node.
+    open my $stderr, '>&', \*STDERR or return;
+    open STDERR, '>', '/dev/null' or return;
+    my $index = eval {
+        IPC::System::Simple::capturex('info', '--all', "--index-search=$entry", '--', $manual);
+    };
+    open STDERR, '>&', $stderr or die "stderr: $ERRNO";
+    return if not defined $index or $index !~ /\AFile: .+, +Node: Index for '\Q$entry\E'$/m;
+    return if $index !~ /^\* \Q$entry\E: +\Q$name\E[.]\s+\(line +([0-9]+)\)$/m;
+    my $line = $1;
+    my $lines = 0;
+    for (@text) {
+        $lines += tr/\n//;
+    }
+    return if $line < 2 or $line > $lines;
+    return $line;
+}
+
 sub get_less_options
 {
-    my ($title) = @_;
+    my ($title, $line) = @_;
     my $prompt = 'Info';
     if (defined $title) {
         $title =~ s/([?:.%\\])/\\$1/g;
@@ -195,6 +223,9 @@ sub get_less_options
     $prompt .= ', ?ltline %lt?L/%L.:byte %bB?s/%s..?e (END):?pB %pB\%..';
     $prompt .= ' (press h for help or q to quit)';
     my $prefix = "-ix8mPm$prompt\$PM$prompt\$";
+    if (defined $line) {
+        $prefix .= "+${line}g\$";
+    }
     my $LESS = $ENV{LESS} // '';
     my $orig_prefix = $ENV{INFORMAN_LESS_PREFIX} // '';
     $LESS =~ s/\A\Q$orig_prefix//;
@@ -202,10 +233,15 @@ sub get_less_options
 }
 
 if (defined $pager) {
-    my ($less_prefix, $orig_less) = get_less_options($node);
+    my $line = get_index_line($node);
+    my ($less_prefix, $orig_less) = get_less_options($title, $line);
     local $ENV{INFORMAN_LESS_PREFIX} = $less_prefix;
     local $ENV{LESS} = "$less_prefix$orig_less";
-    open(my $fh, '|-', 'sh', '-c', $pager)
+    my @command = ('sh', '-c', $pager);
+    if ($pager eq 'more' and defined $line) {
+        @command = ('more', "+$line");
+    }
+    open(my $fh, '|-', @command)
         or die "pager: $ERRNO";
     for my $text (@text) {
         print {$fh} $text
